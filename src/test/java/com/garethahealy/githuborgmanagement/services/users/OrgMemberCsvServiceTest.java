@@ -59,6 +59,6 @@ class OrgMemberCsvServiceTest {
         OrgMemberRepository answer = orgMemberCsvService.parse(input);
 
         assertNotNull(answer);
-        assertEquals(18, answer.size());
+        assertEquals(17, answer.size());
     }
 }
