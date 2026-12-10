@@ -10,6 +10,9 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.Optional;
+import java.util.stream.Stream;
 
 /**
  * Prints the Quarkus log file when a {@link QuarkusMainIntegrationTest} fails.
@@ -17,7 +20,8 @@ import java.nio.file.Path;
  * {@code @Launch} asserts the process exit code from
  * {@code QuarkusMainIntegrationTestExtension.beforeEach}. On a mismatch that assertion
  * fails before the test method runs, so {@code LaunchResult.echoSystemOut()} is never called.
- * The launched process still writes its logs to {@code target/quarkus.log}.
+ * Quarkus still enables file logging for the launched process (typically under
+ * {@code target/test-<id>/quarkus.log}).
  */
 public class DumpQuarkusLogOnFailure implements AfterEachCallback {
 
@@ -46,7 +50,7 @@ public class DumpQuarkusLogOnFailure implements AfterEachCallback {
         }
 
         Path path = logFile == null ? resolveLogFile() : logFile;
-        if (Files.isRegularFile(path)) {
+        if (path != null && Files.isRegularFile(path)) {
             try {
                 String contents = Files.readString(path);
                 if (!contents.isBlank()) {
@@ -58,6 +62,8 @@ public class DumpQuarkusLogOnFailure implements AfterEachCallback {
             } catch (IOException e) {
                 out.printf("Unable to read %s: %s%n", path.toAbsolutePath(), e.getMessage());
             }
+        } else {
+            out.println("Quarkus log file not found (looked for target/test-*/quarkus.log and target/quarkus.log)");
         }
     }
 
@@ -74,13 +80,52 @@ public class DumpQuarkusLogOnFailure implements AfterEachCallback {
         }
 
         if (configured != null && !configured.isBlank()) {
-            return Path.of(configured);
+            Path configuredPath = Path.of(configured);
+            if (Files.isRegularFile(configuredPath)) {
+                return configuredPath;
+            }
         }
 
-        if (Files.isDirectory(Path.of("build"))) {
-            return Path.of("build", "quarkus.log");
+        Path buildDir = Files.isDirectory(Path.of("build")) ? Path.of("build") : Path.of("target");
+        return findNewestQuarkusLog(buildDir).orElse(buildDir.resolve("quarkus.log"));
+    }
+
+    /**
+     * Quarkus 4 IT launchers write under {@code target/test-&lt;id&gt;/quarkus.log}
+     * (see {@code LauncherUtil.buildUniqueLogPath}).
+     */
+    static Optional<Path> findNewestQuarkusLog(Path buildDir) {
+        if (!Files.isDirectory(buildDir)) {
+            return Optional.empty();
         }
 
-        return Path.of("target", "quarkus.log");
+        try (Stream<Path> children = Files.list(buildDir)) {
+            Optional<Path> underTestDir = children
+                .filter(Files::isDirectory)
+                .filter(dir -> {
+                    String name = dir.getFileName().toString();
+                    return name.startsWith("test-");
+                })
+                .map(dir -> dir.resolve("quarkus.log"))
+                .filter(Files::isRegularFile)
+                .max(Comparator.comparingLong(DumpQuarkusLogOnFailure::lastModifiedTime));
+
+            if (underTestDir.isPresent()) {
+                return underTestDir;
+            }
+        } catch (IOException ignored) {
+            // fall through
+        }
+
+        Path direct = buildDir.resolve("quarkus.log");
+        return Files.isRegularFile(direct) ? Optional.of(direct) : Optional.empty();
+    }
+
+    private static long lastModifiedTime(Path path) {
+        try {
+            return Files.getLastModifiedTime(path).toMillis();
+        } catch (IOException e) {
+            return 0L;
+        }
     }
 }
